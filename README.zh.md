@@ -39,7 +39,7 @@ Scripts/
     ├── Paths/
     │   ├── Create Centerline.py
     │   └── Propagate G2 Nodes to All Masters.py
-    ├── Post-Production/
+    ├── Production/
     │   ├── Export Release Package.py
     │   ├── Windows Font Fix.py
     │   └── windows-font-fix.sh
@@ -91,7 +91,7 @@ Dashes 和 Periodcentered/Bullet 会替换目标主板图层的内容。Fill Fon
 
 借助 Florian Pircher 的 [Post-Export Command](https://github.com/florianpircher/Post-Export-Command) 插件，Windows Font Fix 可以在每次导出后自动运行（该插件仍在开发中，可能需要从作者的仓库安装，而不是通过 Plugin Manager）。
 
-1. 把 `Plau/Post-Production` 文件夹中的 `windows-font-fix.sh` 和 `Windows Font Fix.py` 复制到你的 `.glyphs` 文件旁边。
+1. 把 `Plau/Production` 文件夹中的 `windows-font-fix.sh` 和 `Windows Font Fix.py` 复制到你的 `.glyphs` 文件旁边。
 2. 在 Font Info 中，为字体（或你导出为 TTF/OTF 的实例）添加一个名为 `Post-Export Command` 的自定义参数，值为 `./windows-font-fix.sh`。
 3. 导出。插件会从 `.glyphs` 文件所在的文件夹运行该命令，并把导出字体的路径作为第一个参数传入。网页字体（`woff`、`woff2`）会被忽略，因此网页导出保持不变。
 

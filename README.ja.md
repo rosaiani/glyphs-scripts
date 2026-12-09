@@ -39,7 +39,7 @@ Scripts/
     ├── Paths/
     │   ├── Create Centerline.py
     │   └── Propagate G2 Nodes to All Masters.py
-    ├── Post-Production/
+    ├── Production/
     │   ├── Export Release Package.py
     │   ├── Windows Font Fix.py
     │   └── windows-font-fix.sh
@@ -91,7 +91,7 @@ Dashes と Periodcentered/Bullet は、対象のマスターレイヤーの内�
 
 Florian Pircher 氏の [Post-Export Command](https://github.com/florianpircher/Post-Export-Command) プラグインを使うと、書き出しのたびに Windows Font Fix を自動実行できます（開発中のため、Plugin Manager ではなく作者のリポジトリからインストールする必要がある場合があります）。
 
-1. `Plau/Post-Production` フォルダの `windows-font-fix.sh` と `Windows Font Fix.py` を、`.glyphs` ファイルと同じ場所にコピーします。
+1. `Plau/Production` フォルダの `windows-font-fix.sh` と `Windows Font Fix.py` を、`.glyphs` ファイルと同じ場所にコピーします。
 2. Font Info で、フォント（または TTF/OTF として書き出すインスタンス）に `Post-Export Command` という名前のカスタムパラメータを追加し、値を `./windows-font-fix.sh` にします。
 3. 書き出します。プラグインは `.glyphs` ファイルのあるフォルダからコマンドを実行し、書き出したフォントのパスを最初の引数として渡します。Web フォント（`woff`、`woff2`）は無視されるため、Web 用の書き出しはそのままです。
 
