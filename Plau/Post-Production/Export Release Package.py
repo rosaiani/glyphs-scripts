@@ -174,12 +174,13 @@ def particle_combinations(font):
             continue
         for combination in itertools.product(*[list(particle_set.nameParticles[a.axisId]) for a in axes]):
             parts = [p.name for p in combination if p.name not in ELIDABLE_PARTICLES]
+            words = " ".join(parts).split()   # a particle can hold several words: "Semibold Italic"
+            parts = [w for n_, w in enumerate(words) if w not in words[:n_]]   # "Italic" from the weight and from the ital axis: once
             name = " ".join(parts) or "Regular"
             if name in seen:
                 continue
             seen.add(name)
             values = {a.axisId: particle_set.axisInternalValueValueForId_(a.axisId) for a in font.axes}
-            words = " ".join(parts).split()   # a particle can hold several words: "Semibold Italic"
             spec = dict(name=name, values=values, isBold="Bold" in words, isItalic="Italic" in words, linkStyle=None, weightClass=None, widthClass=None)
             for axis, particle in zip(axes, combination):
                 values[axis.axisId] = float(particle.internal if particle.internal is not None else particle.external)
@@ -197,7 +198,7 @@ def particle_combinations(font):
 
 
 OUTLINE_FORMATS = {OTF: 1, TTF: 2}          # GSOutlineFormatCFF, GSOutlineFormatTrueType
-EXPORT_STALL = 300                          # seconds without a new font before the script stops waiting for Glyphs
+EXPORT_STALL = 60                           # seconds before the first font: if Glyphs writes nothing by then it is not going to
 EXPORT_STALL_AFTER_FIRST = 30               # once a font is there: seconds without a new one before the script stops waiting
 
 
@@ -279,9 +280,19 @@ def export_static(font, fmt, destination, settings, log=print):
         # an older Glyphs without this exporter: the instances made by hand, one at a time
         log("   the exporter of Glyphs is not available (%s): exporting the single instances one by one, particles are skipped" % e)
         return generate_all(active_instances(font, INSTANCETYPESINGLE), fmt, destination, settings)
+    extension = ".otf" if fmt == OTF else ".ttf"
     if not instances:
+        if static_count(font):
+            return ["%s: Glyphs expanded no static style although the file has %d (do the particle sets cover every axis, the ital axis included?)"
+                    % (extension[1:].upper(), static_count(font))]
         return []
     apply_particle_specs(font, instances)
+    expected = static_count(font)
+    problems_early = []
+    if len(instances) < expected:
+        problems_early.append("%s: Glyphs expands only %d of the %d styles of the particle sets (a file with an ital axis needs an ital particle in its set, "
+                              "also in the roman file)" % (extension[1:].upper(), len(instances), expected))
+    log("   %s: asking Glyphs for %d styles (%s%s)" % (extension[1:].upper(), len(instances), ", ".join(str(i.name) for i in instances[:4]), ", ..." if len(instances) > 4 else ""))
     options["outlineFormat"] = outline
     options["autohint"] = bool(settings.get("autoHint", True))
     options["removeOverlap"] = bool(settings.get("removeOverlap", True))
@@ -289,7 +300,6 @@ def export_static(font, fmt, destination, settings, log=print):
     options["testInstall"] = False
     options["containers"] = ["plain"]
     os.makedirs(destination, exist_ok=True)
-    extension = ".otf" if fmt == OTF else ".ttf"
 
     def fresh(started):
         """name -> size of the fonts written since the export started"""
@@ -330,10 +340,10 @@ def export_static(font, fmt, destination, settings, log=print):
         if now != seen:
             seen, last_change = now, time.time()
         elif len(seen) >= len(instances) and time.time() - last_change >= 1.5:
-            return fix_particle_fonts()
+            return problems_early + fix_particle_fonts()
         elif time.time() - last_change > (EXPORT_STALL_AFTER_FIRST if seen else EXPORT_STALL):
             missing = [str(i.name) for i in instances if not any(n.startswith(str(i.customParameters["fileName"] or "")) for n in seen)]
-            return fix_particle_fonts() + ["%s: only %d of %d fonts were exported (no new font for %d s; missing: %s)" % (extension[1:].upper(), len(seen), len(instances), time.time() - last_change, ", ".join(missing[:8]) or "?")]
+            return problems_early + fix_particle_fonts() + ["%s: only %d of %d fonts were exported (no new font for %d s; missing: %s)" % (extension[1:].upper(), len(seen), len(instances), time.time() - last_change, ", ".join(missing[:8]) or "?")]
 
 
 def static_count(font):

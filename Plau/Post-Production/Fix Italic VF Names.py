@@ -38,6 +38,8 @@ TITLE = "Fix Italic VF Names"
 FONT_EXTENSIONS = (".ttf", ".otf", ".woff", ".woff2")
 COPY_SUFFIX = "-fixed"
 NO_POSTSCRIPT_NAME = 0xFFFF
+WINDOWS_ONLY = ((3, 1, 0x409),)   # addName adds a Mac (platform 1) record too, unless told otherwise; Fontspector fails Mac names
+STAT_ELIDABLE = 0x0002
 
 
 class ItalicVFError(Exception):
@@ -76,6 +78,52 @@ def describe(font):
     return lines
 
 
+def fix_stat_ital(font):
+    """The STAT of an italic-only VF that Glyphs copied from the roman one: its ital axis value is 0 "Regular" (elidable, linked to 1).
+    In an italic file it must be 1 "Italic", not elidable (Fontspector: wrong-ital-axis-value, wrong-ital-axis-flag).
+    Returns True if something changed."""
+    if "STAT" not in font or not getattr(font["STAT"].table, "AxisValueArray", None) or not font["STAT"].table.DesignAxisRecord:
+        return False
+    table, name = font["STAT"].table, font["name"]
+    tags = [axis.AxisTag for axis in table.DesignAxisRecord.Axis]
+    if "ital" not in tags:
+        return False
+    index, changed = tags.index("ital"), False
+    for value in table.AxisValueArray.AxisValue:
+        if getattr(value, "AxisIndex", None) != index or value.Format not in (1, 3) or value.Value != 0:
+            continue
+        value.Value = 1.0
+        value.Flags &= ~STAT_ELIDABLE
+        value.ValueNameID = 2 if name.getDebugName(2) == "Italic" else name.addName("Italic", minNameID=256, platforms=WINDOWS_ONLY)
+        if value.Format == 3:   # the link to 1 means nothing once the value is 1
+            value.Format = 1
+            del value.LinkedValue
+        changed = True
+    return changed
+
+
+def fix_stat_italic_words(font):
+    """The STAT axis values of the weight (and any other axis but ital and slnt) of an italic-only VF that Glyphs names "ExtraLight Italic",
+    "Light Italic" ... and "Italic" for the 400: the word Italic belongs to the ital axis value only (Fontspector: bad-italic, STAT_strings).
+    "ExtraLight Italic" becomes "ExtraLight" and a bare "Italic" becomes "Regular". Returns True if something changed."""
+    if "STAT" not in font or not getattr(font["STAT"].table, "AxisValueArray", None) or not font["STAT"].table.DesignAxisRecord:
+        return False
+    table, name = font["STAT"].table, font["name"]
+    tags = [axis.AxisTag for axis in table.DesignAxisRecord.Axis]
+    changed = False
+    for value in table.AxisValueArray.AxisValue:
+        indexes = [value.AxisIndex] if value.Format in (1, 2, 3) else [r.AxisIndex for r in value.AxisValueRecord]
+        if any(tags[i] in ("ital", "slnt") for i in indexes):
+            continue
+        words = (name.getDebugName(value.ValueNameID) or "").split()
+        if "Italic" not in words:
+            continue
+        clean = " ".join(w for w in words if w != "Italic") or "Regular"
+        value.ValueNameID = name.addName(clean, minNameID=256, platforms=WINDOWS_ONLY)
+        changed = True
+    return changed
+
+
 def fix_font(font):
     """Fixes an open TTFont in place. Returns (status, message), where status is
     "fixed", "skipped" (not an italic-only VF) or "nothing" (no "Regular" instance, nothing to fix).
@@ -86,20 +134,24 @@ def fix_font(font):
     name = font["name"]
     regular = [i for i in font["fvar"].instances if _name(font, i.subfamilyNameID) == "Regular"]
     if not regular:
+        if fix_stat_ital(font) | fix_stat_italic_words(font):
+            return "fixed", 'no instance is named "Regular", only the STAT was fixed (ital axis 0 Regular -> 1 Italic, no "Italic" in the other axes values)'
         return "nothing", 'no instance is named "Regular" (Glyphs already named it right), nothing changed'
     if len(regular) > 1:
         raise ItalicVFError('%d instances are named "Regular", expected one' % len(regular))
     instance = regular[0]
     prefix = name.getDebugName(25) or (name.getDebugName(6) or "").split("-")[0]
-    instance.subfamilyNameID = name.addName("Italic", minNameID=256)
+    instance.subfamilyNameID = name.addName("Italic", minNameID=256, platforms=WINDOWS_ONLY)
     if getattr(instance, "postscriptNameID", NO_POSTSCRIPT_NAME) != NO_POSTSCRIPT_NAME:
         if not prefix:
             raise ItalicVFError("the font has no PostScript name (nameID 25 or 6) to build the instance PostScript name from")
-        instance.postscriptNameID = name.addName("%s-Italic" % prefix, minNameID=256)
+        instance.postscriptNameID = name.addName("%s-Italic" % prefix, minNameID=256, platforms=WINDOWS_ONLY)
     if "STAT" in font and hasattr(font["STAT"].table, "ElidedFallbackNameID"):
         stat = font["STAT"].table
         if _name(font, stat.ElidedFallbackNameID) == "Regular":
-            stat.ElidedFallbackNameID = 2 if name.getDebugName(2) == "Italic" else name.addName("Italic", minNameID=256)
+            stat.ElidedFallbackNameID = 2 if name.getDebugName(2) == "Italic" else name.addName("Italic", minNameID=256, platforms=WINDOWS_ONLY)
+    fix_stat_ital(font)
+    fix_stat_italic_words(font)
     return "fixed", 'the "Regular" instance is now "Italic"'
 
 

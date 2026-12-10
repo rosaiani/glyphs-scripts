@@ -27,7 +27,7 @@ except ImportError:
 WEIGHTS = [(300, "Light"), (400, "Regular"), (500, "Medium"), (700, "Bold")]
 
 
-def build_vf(path, italic=True, ital_axis=False, mac_style_only=False, regular_count=1, ps_names=True, stat=True, name2=None):
+def build_vf(path, italic=True, ital_axis=False, mac_style_only=False, regular_count=1, ps_names=True, stat=True, name2=None, stat_ital=True):
     """A tiny variable TTF. italic: styled as italic. regular_count: how many fvar instances are named Regular."""
     style = "Italic" if italic else "Regular"
     prefix = "TestSlabVF"
@@ -79,9 +79,12 @@ def build_vf(path, italic=True, ital_axis=False, mac_style_only=False, regular_c
     name.setName(prefix, 25, 3, 1, 0x409)
     name.setName(style, 17, 3, 1, 0x409)
     if stat:
-        buildStatTable(fb.font, [dict(tag="wght", name="Weight", ordering=0,
-                                      values=[dict(value=400, name="Regular", flags=2, linkedValue=700)])],
-                       elidedFallbackName="Regular")
+        stat_axes = [dict(tag="wght", name="Weight", ordering=0, values=[dict(value=300, name="Light Italic" if italic else "Light"),
+                                                                        dict(value=400, name="Italic" if italic else "Regular", flags=2, linkedValue=700),
+                                                                        dict(value=700, name="Bold Italic" if italic else "Bold")])]
+        if stat_ital:   # what Glyphs writes for the ital axis, also in the italic file: 0 Regular, elidable, linked to 1
+            stat_axes.append(dict(tag="ital", name="Italic", ordering=1, values=[dict(value=0, name="Regular", flags=2, linkedValue=1)]))
+        buildStatTable(fb.font, stat_axes, elidedFallbackName="Regular")
     fb.save(path)
     return path
 
@@ -132,6 +135,61 @@ class FixItalicVFTests(unittest.TestCase):
         self.assertIn("before", text)
         self.assertIn("400: Regular / TestSlabVF-Regular", text)
         self.assertIn("400: Italic / TestSlabVF-Italic", text)
+
+    def test_no_mac_name_records_are_added(self):
+        src = build_vf(self.path("Italic.ttf"), name2="Oblique")
+        mac = lambda path: sorted((r.nameID, r.toUnicode()) for r in TTFont(path)["name"].names if r.platformID == 1)
+        before = mac(src)   # the test font builder writes some Mac records itself; the fix must not add any
+        fix.fix_file(src, log=self.log.append)
+        self.assertEqual(mac(fix.copy_path(src)), before)
+        windows = {r.toUnicode() for r in TTFont(fix.copy_path(src))["name"].names if r.platformID == 3}
+        self.assertIn("Italic", windows)
+
+    def stat_ital(self, path):
+        font = TTFont(path)
+        table = font["STAT"].table
+        index = [a.AxisTag for a in table.DesignAxisRecord.Axis].index("ital")
+        values = [v for v in table.AxisValueArray.AxisValue if v.AxisIndex == index]
+        return font, values
+
+    def test_stat_ital_axis_value_becomes_1_italic_not_elidable(self):
+        src = build_vf(self.path("Italic.ttf"))
+        font, values = self.stat_ital(src)
+        self.assertEqual((values[0].Value, values[0].Flags & 2), (0, 2))
+        fix.fix_file(src, log=self.log.append)
+        font, values = self.stat_ital(fix.copy_path(src))
+        self.assertEqual(len(values), 1)
+        self.assertEqual((values[0].Value, values[0].Flags & 2, font["name"].getDebugName(values[0].ValueNameID)), (1, 0, "Italic"))
+        self.assertFalse(hasattr(values[0], "LinkedValue"))
+
+    def test_stat_ital_is_fixed_even_when_the_instance_name_was_already_right(self):
+        src = build_vf(self.path("Italic.ttf"))
+        font = TTFont(src)
+        for i in font["fvar"].instances:   # Glyphs already named the 400 instance right
+            if font["name"].getDebugName(i.subfamilyNameID) == "Regular":
+                i.subfamilyNameID = font["name"].addName("Italic", minNameID=256, platforms=((3, 1, 0x409),))
+        font.save(src)
+        self.assertEqual(fix.fix_file(src, log=self.log.append), "fixed")
+        self.assertEqual(self.stat_ital(fix.copy_path(src))[1][0].Value, 1)
+        self.log.clear()
+        self.assertEqual(fix.fix_file(fix.copy_path(src), log=self.log.append), "nothing")
+
+    def test_stat_weight_values_lose_the_word_italic(self):
+        src = build_vf(self.path("Italic.ttf"))
+        def weights(path):
+            font = TTFont(path)
+            table = font["STAT"].table
+            return {v.Value: font["name"].getDebugName(v.ValueNameID) for v in table.AxisValueArray.AxisValue if v.AxisIndex == 0}
+        self.assertEqual(weights(src), {300: "Light Italic", 400: "Italic", 700: "Bold Italic"})
+        fix.fix_file(src, log=self.log.append)
+        self.assertEqual(weights(fix.copy_path(src)), {300: "Light", 400: "Regular", 700: "Bold"})
+        font = TTFont(fix.copy_path(src))
+        self.assertEqual([v.Flags for v in font["STAT"].table.AxisValueArray.AxisValue if v.AxisIndex == 0 and v.Value == 400], [2])   # still elidable
+
+    def test_roman_stat_is_not_touched(self):
+        src = build_vf(self.path("Roman.ttf"), italic=False)
+        self.assertEqual(fix.fix_file(src, log=self.log.append), "skipped")
+        self.assertEqual(self.stat_ital(src)[1][0].Value, 0)
 
     def test_original_is_untouched_without_overwrite(self):
         src = build_vf(self.path("Italic.ttf"))
