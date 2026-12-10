@@ -107,6 +107,18 @@ def close_finder_windows(paths):
         pass
 
 
+def load_italic_vf_fix():
+    """The Fix Italic VF Names script that sits next to this one."""
+    here = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
+    path = os.path.join(here, "Fix Italic VF Names.py")
+    if not os.path.exists(path):
+        path = os.path.expanduser("~/Library/Application Support/Glyphs 4/Scripts/Plau/Post-Production/Fix Italic VF Names.py")
+    spec = importlib.util.spec_from_file_location("plau_fix_italic_vf", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_windows_font_fix():
     """The Windows Font Fix script that sits next to this one."""
     here = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
@@ -976,6 +988,10 @@ def export_release(font, release_dir, groups=GROUPS, label=None, log=print, clie
                         fix_variable_font(path)
                     except Exception as e:
                         problems.append("%s: the variable font fixes failed (%s: %s)" % (name, type(e).__name__, e))
+                    try:   # an italic-only VF: Glyphs 4.2 names the wght 400 instance "Regular"
+                        load_italic_vf_fix().fix_file(path, overwrite=True, log=log)
+                    except Exception as e:
+                        problems.append("%s: the italic variable font name fix failed (%s: %s)" % (name, type(e).__name__, e))
                     if "variable" in groups:
                         os.makedirs(os.path.join(release_dir, FOLDER_VARIABLE), exist_ok=True)
                         shutil.copy2(path, os.path.join(release_dir, FOLDER_VARIABLE, name))
