@@ -185,6 +185,7 @@ def particle_combinations(font):
 
 OUTLINE_FORMATS = {OTF: 1, TTF: 2}          # GSOutlineFormatCFF, GSOutlineFormatTrueType
 EXPORT_STALL = 300                          # seconds without a new font before the script stops waiting for Glyphs
+EXPORT_STALL_AFTER_FIRST = 30                 # once a font is there: seconds without a new one before the script stops waiting
 
 
 def apply_particle_specs(font, instances):
@@ -255,6 +256,7 @@ def export_static(font, fmt, destination, settings, log=print):
                 pass
         return found
 
+    log("   %s: waiting for %d style(s) from Glyphs (%s)" % (extension[1:].upper(), len(instances), ", ".join(str(i.name) for i in instances[:8]) + ("…" if len(instances) > 8 else "")))
     started = time.time()
     result = plugin.exportInstances_toURL_options_error_(instances, NSURL.fileURLWithPath_(destination), options, None)
     if (result[0] if isinstance(result, tuple) else result) is False:
@@ -268,8 +270,9 @@ def export_static(font, fmt, destination, settings, log=print):
             seen, last_change = now, time.time()
         elif len(seen) >= len(instances) and time.time() - last_change >= 1.5:
             return []
-        elif time.time() - last_change > EXPORT_STALL:
-            return ["%s: only %d of %d fonts were exported (no new font for %d s, see the messages of Glyphs)" % (extension[1:].upper(), len(seen), len(instances), EXPORT_STALL)]
+        elif time.time() - last_change > (EXPORT_STALL_AFTER_FIRST if seen else EXPORT_STALL):
+            # Glyphs finished (or gave up on some styles): do not sit waiting for the full time
+            return ["%s: only %d of %d fonts were exported (no new font for %d s, see the messages of Glyphs)" % (extension[1:].upper(), len(seen), len(instances), time.time() - last_change)]
 
 
 def static_count(font):
