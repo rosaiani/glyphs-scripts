@@ -39,7 +39,7 @@ Scripts/
     ├── Paths/
     │   ├── Create Centerline.py
     │   └── Propagate G2 Nodes to All Masters.py
-    ├── Production/
+    ├── Post-Production/
     │   ├── Export Release Package.py
     │   ├── Windows Font Fix.py
     │   └── windows-font-fix.sh
@@ -91,7 +91,7 @@ Dashes y Periodcentered/Bullet sustituyen el contenido de las capas de máster d
 
 Windows Font Fix puede ejecutarse automáticamente después de cada exportación con el plugin [Post-Export Command](https://github.com/florianpircher/Post-Export-Command) de Florian Pircher (en desarrollo; puede que haya que instalarlo desde su repositorio en lugar del Plugin Manager).
 
-1. Copia `windows-font-fix.sh` y `Windows Font Fix.py` de la carpeta `Plau/Production` junto a tu archivo `.glyphs`.
+1. Copia `windows-font-fix.sh` y `Windows Font Fix.py` de la carpeta `Plau/Post-Production` junto a tu archivo `.glyphs`.
 2. En Font Info, añade un custom parameter llamado `Post-Export Command` a la fuente (o a las instancias que exportas como TTF/OTF) con el valor `./windows-font-fix.sh`.
 3. Exporta. El plugin ejecuta el comando desde la carpeta del archivo `.glyphs` y pasa la ruta de la fuente exportada como primer argumento. Las fuentes web (`woff`, `woff2`) se ignoran, así que las exportaciones para web quedan como están.
 

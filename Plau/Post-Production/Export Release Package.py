@@ -17,7 +17,6 @@ import itertools
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import textwrap
 import time
@@ -72,47 +71,12 @@ def no_reveal_in_finder():
             Glyphs.defaults[key] = value
 
 
-def finder_windows():
-    """POSIX paths (without the final slash) of the folders shown in the Finder windows; empty if Finder cannot be asked."""
-    script = (
-        'set out to ""\n'
-        'tell application "Finder"\n'
-        '  repeat with w in (get every window)\n'
-        '    try\n'
-        '      set out to out & POSIX path of (target of w as alias) & linefeed\n'
-        '    end try\n'
-        '  end repeat\n'
-        'end tell\n'
-        'return out')
-    try:
-        result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=20)
-    except Exception:
-        return []
-    return [line.rstrip("/") for line in result.stdout.splitlines() if line.strip()]
-
-
-def close_finder_windows(paths):
-    """Closes the Finder windows that show exactly one of these folders."""
-    paths = [p for p in paths if p]
-    if not paths:
-        return
-    tests = " or ".join('p is "%s/"' % p.replace("\\", "\\\\").replace('"', '\\"') for p in paths)
-    script = "\n".join([
-        'tell application "Finder"', '  repeat with w in (reverse of (get every window))', '    try',
-        '      set p to POSIX path of (target of w as alias)', '      if %s then close w' % tests,
-        '    end try', '  end repeat', 'end tell'])
-    try:
-        subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=20)
-    except Exception:
-        pass
-
-
 def load_windows_font_fix():
     """The Windows Font Fix script that sits next to this one."""
     here = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
     path = os.path.join(here, "Windows Font Fix.py")
     if not os.path.exists(path):
-        path = os.path.expanduser("~/Library/Application Support/Glyphs 4/Scripts/Plau/Production/Windows Font Fix.py")
+        path = os.path.expanduser("~/Library/Application Support/Glyphs 4/Scripts/Plau/Post-Production/Windows Font Fix.py")
     spec = importlib.util.spec_from_file_location("plau_windows_font_fix", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -280,7 +244,6 @@ def generate_all(instances, fmt, destination, settings, containers=None):
     """Exports each instance into destination. Returns a list of error messages."""
     os.makedirs(destination, exist_ok=True)
     errors = []
-    before = set(finder_windows())
     for instance in instances:
         arguments = dict(settings)
         if containers:
@@ -291,9 +254,6 @@ def generate_all(instances, fmt, destination, settings, containers=None):
             result = "%s: %s" % (type(e).__name__, e)
         if result and result is not True:
             errors.append("%s: %s" % (instance.name, result))
-    # Glyphs reveals the folder of a variable export in the Finder whatever the preferences say: close the window it opened
-    destination_real = os.path.realpath(destination).rstrip("/")
-    close_finder_windows([p for p in set(finder_windows()) - before if p in (destination.rstrip("/"), destination_real)])
     return errors
 
 
@@ -1044,10 +1004,10 @@ def summary(font, release_dir):
     }
 
 
-def run_export(font, output_dir, label, groups, log=print, client="", ask=True):
+def run_export(font, output_dir, label, groups, log=print, client=""):
     output_dir, label = str(output_dir), str(label)
     release_dir = os.path.join(output_dir, label)
-    if ask and os.path.isdir(release_dir) and os.listdir(release_dir) and any(not n.startswith(".") for n in os.listdir(release_dir)):
+    if os.path.isdir(release_dir) and os.listdir(release_dir) and any(not n.startswith(".") for n in os.listdir(release_dir)):
         if not askYesNo("The folder %s is not empty. Export into it anyway?" % label, informativeText="Files with the same name are replaced."):
             log("Cancelled: %s is not empty." % label)
             return None
@@ -1067,7 +1027,7 @@ class ExportReleaseWindow(object):
     def __init__(self, font):
         self.font = font
         self.output_dir = default_output_dir(font)
-        self.w = vanilla.FloatingWindow((470, 374), TITLE)
+        self.w = vanilla.FloatingWindow((470, 318), TITLE)
         y = 14
         self.w.intro = vanilla.TextBox((15, y, -15, 30), "Exports %s into a dated release folder, with the structure of the previous release." % font.familyName, sizeStyle="small")
         y += 40
@@ -1097,13 +1057,7 @@ class ExportReleaseWindow(object):
             setattr(self.w, "group_" + key, box)
             self.boxes[key] = box
             y += 24
-        y += 8
-        self.w.allFiles = vanilla.CheckBox((15, y, -15, 20), "Export all open files (into the same release folder)", value=False)
-        self.w.allFiles.getNSButton().setToolTip_("Exports every font open in Glyphs (for example the Roman and Italic sources) into the release folder, one after the other. Not remembered: it is off each time the window opens.")
-        y += 24
-        self.w.reveal = vanilla.CheckBox((15, y, -15, 20), "Show the release folder in the Finder when done", value=bool(Glyphs.defaults[DEFAULTS_PREFIX + "reveal"]), callback=self.remember_reveal)
-        self.w.reveal.getNSButton().setToolTip_("Opens the finished release folder in the Finder.")
-        y += 32
+        y += 12
         self.w.cancel = vanilla.Button((-190, y, -105, 22), "Cancel", callback=self.cancel)
         self.w.export = vanilla.Button((-95, y, -15, 22), "Export", callback=self.export)
         self.w.setDefaultButton(self.w.export)
@@ -1127,9 +1081,6 @@ class ExportReleaseWindow(object):
         for key, box in self.boxes.items():
             Glyphs.defaults[DEFAULTS_PREFIX + key] = bool(box.get())
 
-    def remember_reveal(self, sender):
-        Glyphs.defaults[DEFAULTS_PREFIX + "reveal"] = bool(sender.get())
-
     def chosen_groups(self):
         return tuple(k for k in GROUPS if self.boxes[k].get())
 
@@ -1145,28 +1096,14 @@ class ExportReleaseWindow(object):
         if not groups:
             Message("Choose at least one folder to export.", TITLE)
             return
-        fonts = [self.font]
-        if self.w.allFiles.get():
-            fonts += [d.font for d in Glyphs.documents if d.font is not None and d.font != self.font]
-        reveal = bool(self.w.reveal.get())
         self.w.close()
         Glyphs.clearLog()
         client = self.w.client.get().strip()
         Glyphs.defaults[DEFAULTS_PREFIX + "client." + str(self.font.familyName)] = client
-        problems, exported = [], False
-        for number, font in enumerate(fonts):
-            if len(fonts) > 1:
-                print("\n=== %d/%d: %s ===" % (number + 1, len(fonts), os.path.basename(font.filepath or "unsaved font")))
-            result = run_export(font, self.output_dir, label, groups, client=client, ask=(number == 0))
-            if result is None:
-                break
-            exported = True
-            problems += result
+        problems = run_export(self.font, self.output_dir, label, groups, client=client)
         Glyphs.showMacroWindow()
-        if exported:
+        if problems is not None:
             Glyphs.showNotification(TITLE, "Release %s exported%s." % (label, " with problems, see the Macro Panel" if problems else ""))
-            if reveal:
-                subprocess.run(["open", os.path.join(self.output_dir, label)])
 
     def cancel(self, sender):
         self.w.close()
