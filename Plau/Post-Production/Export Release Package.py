@@ -131,7 +131,8 @@ def particle_combinations(font):
                 continue
             seen.add(name)
             values = {a.axisId: particle_set.axisInternalValueValueForId_(a.axisId) for a in font.axes}
-            spec = dict(name=name, values=values, isBold="Bold" in parts, isItalic="Italic" in parts, linkStyle=None, weightClass=None, widthClass=None)
+            words = " ".join(parts).split()   # a particle can hold several words: "Semibold Italic"
+            spec = dict(name=name, values=values, isBold="Bold" in words, isItalic="Italic" in words, linkStyle=None, weightClass=None, widthClass=None)
             for axis, particle in zip(axes, combination):
                 values[axis.axisId] = float(particle.internal if particle.internal is not None else particle.external)
                 shown = particle.external if particle.external is not None else particle.internal
@@ -141,7 +142,7 @@ def particle_combinations(font):
                     spec["widthClass"] = width_class(shown)
             if spec["isBold"] or spec["isItalic"]:
                 # the style this one is linked to inside its Windows family: the same name without Bold (or, for an Italic, without Italic)
-                rest = [p for p in parts if p != ("Bold" if spec["isBold"] else "Italic")]
+                rest = [w for w in words if w != ("Bold" if spec["isBold"] else "Italic")]
                 spec["linkStyle"] = " ".join(rest) or "Regular"
             specs.append(spec)
     return specs
@@ -149,6 +150,7 @@ def particle_combinations(font):
 
 OUTLINE_FORMATS = {OTF: 1, TTF: 2}          # GSOutlineFormatCFF, GSOutlineFormatTrueType
 EXPORT_STALL = 300                          # seconds without a new font before the script stops waiting for Glyphs
+EXPORT_STALL_AFTER_FIRST = 30               # once a font is there: seconds without a new one before the script stops waiting
 
 
 def apply_particle_specs(font, instances):
@@ -167,14 +169,48 @@ def apply_particle_specs(font, instances):
             instance.setName_(" ".join(str(instance.name).split()) or "Regular")
             continue
         instance.setName_(spec["name"])
-        instance.setIsBold_(spec["isBold"])
-        instance.setIsItalic_(spec["isItalic"])
-        if spec["linkStyle"]:
+        instance.setIsBold_(bool(instance.isBold) or spec["isBold"])
+        instance.setIsItalic_(bool(instance.isItalic) or spec["isItalic"])
+        if spec["linkStyle"] and not instance.linkStyle:
             instance.setLinkStyle_(spec["linkStyle"])
-        if spec["weightClass"]:
+        if spec["weightClass"] and instance.weightClassValue == 400:
             instance.setWeightClassValue_(spec["weightClass"])
-        if spec["widthClass"]:
+        if spec["widthClass"] and getattr(instance, "widthClassValue", 5) == 5:
             instance.setWidthClassValue_(spec["widthClass"])
+    # Glyphs names the files and the PostScript names of linked styles after the Windows style ("SabidaSlab-Italic" for every weight of an
+    # italic): every expanded style gets its own, or the fonts overwrite each other and the script waits for fonts that never appear
+    family = "".join(str(font.familyName).split())
+    used = {}
+    for instance in instances:
+        if any(instance == i for i in own):
+            continue
+        base = "%s-%s" % (family, "".join(str(instance.name).split()) or "Regular")
+        used[base] = used.get(base, 0) + 1
+        unique = base if used[base] == 1 else "%s%d" % (base, used[base])
+        instance.customParameters["fileName"] = unique
+        instance.customParameters["postscriptFontName"] = unique
+
+
+def fix_style_names(path, ps_name, family, style):
+    """The names of a font that came from a particle style. Glyphs writes the Windows style ("Italic") where the PostScript name,
+    the full name and the typographic style belong, the same for every weight of an italic: this puts the real ones in."""
+    font = TTFont(path, recalcTimestamp=False)
+    names = font["name"]
+    old_ps = names.getDebugName(6)
+    full = "%s %s" % (family, style) if style != "Regular" else family
+    values = {4: full, 6: ps_name, 17: style}
+    if names.getDebugName(16):
+        for record in names.names:
+            if record.nameID in values:
+                record.string = values[record.nameID]
+            elif record.nameID == 3 and old_ps:
+                record.string = record.toUnicode().replace(old_ps, ps_name)
+    if "CFF " in font:
+        cff = font["CFF "].cff
+        cff.fontNames[0] = ps_name
+        top = cff[cff.fontNames[0]]
+        top.FullName = full
+    font.save(path)
 
 
 def export_static(font, fmt, destination, settings, log=print):
@@ -219,6 +255,21 @@ def export_static(font, fmt, destination, settings, log=print):
                 pass
         return found
 
+    def fix_particle_fonts():
+        problems = []
+        for instance in instances:
+            if any(instance == i for i in own_instances):
+                continue
+            ps_name = str(instance.customParameters["fileName"] or "")
+            path = os.path.join(destination, ps_name + extension)
+            if ps_name and os.path.exists(path):
+                try:
+                    fix_style_names(path, ps_name, str(font.familyName), str(instance.name))
+                except Exception as e:
+                    problems.append("%s: could not set the style names (%s: %s)" % (ps_name, type(e).__name__, e))
+        return problems
+
+    own_instances = [i for i in font.instances if i.type == INSTANCETYPESINGLE]
     started = time.time()
     result = plugin.exportInstances_toURL_options_error_(instances, NSURL.fileURLWithPath_(destination), options, None)
     if (result[0] if isinstance(result, tuple) else result) is False:
@@ -231,9 +282,10 @@ def export_static(font, fmt, destination, settings, log=print):
         if now != seen:
             seen, last_change = now, time.time()
         elif len(seen) >= len(instances) and time.time() - last_change >= 1.5:
-            return []
-        elif time.time() - last_change > EXPORT_STALL:
-            return ["%s: only %d of %d fonts were exported (no new font for %d s, see the messages of Glyphs)" % (extension[1:].upper(), len(seen), len(instances), EXPORT_STALL)]
+            return fix_particle_fonts()
+        elif time.time() - last_change > (EXPORT_STALL_AFTER_FIRST if seen else EXPORT_STALL):
+            missing = [str(i.name) for i in instances if not any(n.startswith(str(i.customParameters["fileName"] or "")) for n in seen)]
+            return fix_particle_fonts() + ["%s: only %d of %d fonts were exported (no new font for %d s; missing: %s)" % (extension[1:].upper(), len(seen), len(instances), time.time() - last_change, ", ".join(missing[:8]) or "?")]
 
 
 def static_count(font):
