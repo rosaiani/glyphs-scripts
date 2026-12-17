@@ -1,10 +1,10 @@
 #MenuTitle: Set Diacritics Sidebearings
 # -*- coding: utf-8 -*-
-# Description: Combining marks get LSB = 40 and RSB = |. Legacy (spacing) marks become auto-aligned components of their combining mark and follow its metrics.
+# Description: Combining marks get RSB = 40 and LSB = |. Legacy (spacing) marks become auto-aligned components of their combining mark and follow its metrics.
 
 __doc__ = """
-Combining diacritics (category Mark, nonspacing; e.g. acutecomb): sets LSB =40 and RSB =| (equal to the LSB) on the glyph and syncs all layers.
-Legacy diacritics (spacing marks; e.g. acute): no keys of their own. Each one is an auto-aligned component of its combining mark (name + "comb"), so it follows the comb's metrics.
+Combining diacritics (category Mark, nonspacing; e.g. acutecomb): sets RSB =40 and LSB =| (equal to the RSB) on the glyph and syncs all layers.
+Legacy diacritics (spacing marks; e.g. acute): no keys of their own. Each one is an auto-aligned component of its combining mark (acute → acutecomb, acute.case → acutecomb.case), so it follows the comb's metrics.
 Legacy glyphs that already hold that component just get auto alignment turned on and their keys cleared. Empty ones are built from the comb. Legacy glyphs with other artwork are left alone and listed in the Macro Panel.
 Overwrites existing LSB/RSB keys on these glyphs. Edit the settings at the top of the script to change the values.
 """
@@ -12,10 +12,15 @@ Overwrites existing LSB/RSB keys on these glyphs. Edit the settings at the top o
 from GlyphsApp import Glyphs, GSComponent, Message
 
 TITLE = "Set Diacritics Sidebearings"
-LSB_KEY = "=40"
-RSB_KEY = "=|"
-COMB_SUFFIX = "comb"        # legacy "acute" follows "acutecomb"
+LSB_KEY = "=|"
+RSB_KEY = "=40"
+COMB_SUFFIX = "comb"        # legacy "acute" follows "acutecomb", "acute.case" follows "acutecomb.case"
 REPLACE_DRAWN = False       # True = also rebuild legacy glyphs that have other artwork as a comb component
+
+
+def comb_name_for(name):
+    base, dot, suffix = name.partition(".")
+    return base + COMB_SUFFIX + dot + suffix
 
 
 def clear_keys(glyph):
@@ -27,8 +32,10 @@ def clear_keys(glyph):
 
 
 def sync(glyph):
-    for layer in glyph.layers:
-        layer.syncMetrics()
+    # twice: LSB "=|" reads the RSB, which "=40" only sets in the same pass
+    for _ in range(2):
+        for layer in glyph.layers:
+            layer.syncMetrics()
 
 
 def set_comb(glyph):
@@ -79,14 +86,14 @@ def main():
     combs, legacy, no_comb = [], [], []
     for g in marks:
         if g.subCategory == "Spacing":
-            if font.glyphs[g.name + COMB_SUFFIX] is not None:
+            if font.glyphs[comb_name_for(g.name)] is not None:
                 legacy.append(g)
             else:
                 no_comb.append(g.name)
         else:
             combs.append(g)
 
-    drawn = [g.name for g in legacy if not REPLACE_DRAWN and is_drawn(g, g.name + COMB_SUFFIX)]
+    drawn = [g.name for g in legacy if not REPLACE_DRAWN and is_drawn(g, comb_name_for(g.name))]
     done = [g for g in legacy if g.name not in drawn]
     font.disableUpdateInterface()
     try:
@@ -94,11 +101,11 @@ def main():
             set_comb(g)
         # combs first, so the legacy glyphs read their final metrics
         for g in done:
-            follow_comb(g, g.name + COMB_SUFFIX)
+            follow_comb(g, comb_name_for(g.name))
     finally:
         font.enableUpdateInterface()
 
-    print("✅ %s: %d combining marks → LSB %s, RSB %s." % (TITLE, len(combs), LSB_KEY, RSB_KEY))
+    print("✅ %s: %d combining marks → RSB %s, LSB %s." % (TITLE, len(combs), RSB_KEY, LSB_KEY))
     print("   %d legacy marks follow their comb (auto-aligned components)." % len(done))
     if drawn:
         print("   Left alone (other artwork; set REPLACE_DRAWN = True to rebuild): %s" % ", ".join(sorted(drawn)))
