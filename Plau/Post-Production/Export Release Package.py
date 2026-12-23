@@ -651,6 +651,15 @@ def read_axes(path):
         return []
 
 
+def is_italic(path):
+    """True if the italic bit of OS/2 fsSelection or of head macStyle is set."""
+    try:
+        font = TTFont(path, lazy=True)
+        return bool(font["OS/2"].fsSelection & 1 or font["head"].macStyle & 2)
+    except Exception:
+        return False
+
+
 def read_style_names(path):
     """(nameID 1, nameID 2, nameID 16) of a font file."""
     names = TTFont(path, lazy=True)["name"]
@@ -671,6 +680,10 @@ def scan_release(release_dir):
         "ttf": listing(FOLDER_TTF, (".ttf",)),
         "ribbi": font_files(os.path.join(ttf_dir, FOLDER_RIBBI), (".ttf",)),
     }
+    # one upright and one italic web font at most, the upright first: the @font-face sample of the README
+    italics = [n for n in scan["web"] if is_italic(os.path.join(web_dir, n))]
+    scan["web_italics"] = italics
+    scan["web_pair"] = [n for n in scan["web"] if n not in italics][:1] + italics[:1]
     scan["axes"] = []
     if scan["variable"]:
         scan["axes"] = read_axes(os.path.join(release_dir, FOLDER_VARIABLE, scan["variable"][0]))
@@ -713,16 +726,18 @@ def windows_groups(scan):
     return groups
 
 
-def css_block(family, filename, axes):
+def css_block(family, filename, axes, italic=False, example=True):
     ranges = {tag: (lo, hi) for tag, lo, _, hi in axes}
     lines = ['@font-face {', '  font-family: "%s";' % family, '  src: url("%s") format("woff2");' % filename]
     if "wght" in ranges:
         lines.append("  font-weight: %s %s;" % tuple(number(v) for v in ranges["wght"]))
     if "wdth" in ranges:
         lines.append("  font-stretch: %s%% %s%%;" % tuple(number(v) for v in ranges["wdth"]))
+    if italic:
+        lines.append("  font-style: italic;")
     lines += ["  font-display: swap;", "}"]
     others = [a for a in axes if a[0] not in ("wght", "wdth")]
-    if others:
+    if others and example:
         tag, lo, default, hi = others[0]
         lines += [".example {", '  font-variation-settings: "%s" %s;' % (tag, number(default)), "}"]
     return ["    " + line for line in lines]
@@ -849,7 +864,8 @@ def build_readme_language(lang, ctx):
         trouble(t["t_office_q"], t["t_office_a"].format(ttf=ttf_n))
     if has_web and scan["axes"]:
         out.append("  " + t["t_web_q"])
-        out += css_block(family, scan["web"][0], scan["axes"])
+        for number_of_font, name in enumerate(scan["web_pair"]):
+            out += css_block(family, name, scan["axes"], name in scan["web_italics"], example=number_of_font == len(scan["web_pair"]) - 1)
         ranges = {tag: (lo, hi) for tag, lo, _, hi in scan["axes"]}
         notes = []
         if "wght" in ranges:
@@ -938,8 +954,9 @@ def read_named_instances(path):
         return []
 
 
-def build_css(family, filename, axes, instances):
-    """The CSS of the web sample: @font-face with the axis ranges, a family class and one class per named instance."""
+def build_css(family, filename, axes, instances, italic=False):
+    """The CSS of the web sample: @font-face with the axis ranges, a family class and one class per named instance.
+    italic: declares font-style, so that the roman and the italic CSS can be used on the same page."""
     ranges = {tag: (lo, hi) for tag, lo, _, hi in axes}
     css = ["/* %s: webfont. Put the .woff2 next to this file, or fix the url() below. */" % family, "@font-face {",
            '  font-family: "%s";' % family, '  src: url("%s") format("woff2");' % filename]
@@ -947,11 +964,13 @@ def build_css(family, filename, axes, instances):
         css.append("  font-weight: %s %s;" % tuple(number(v) for v in ranges["wght"]))
     if "wdth" in ranges:
         css.append("  font-stretch: %s%% %s%%;" % tuple(number(v) for v in ranges["wdth"]))
+    if italic:
+        css.append("  font-style: italic;")
     css += ["  font-display: swap;", "}", "", ".%s {" % slug(family), '  font-family: "%s", sans-serif;' % family, "}"]
     if instances:
         css += ["", "/* Named styles */"]
     for name, coordinates in instances:
-        rules = []
+        rules = ["font-style: italic;"] if italic else []
         if "wght" in coordinates:
             rules.append("font-weight: %s;" % number(coordinates["wght"]))
         if "wdth" in coordinates:
@@ -992,7 +1011,7 @@ def write_web_sample(font, release_dir, variable_instances, log=print, per_file=
         axes = read_axes(os.path.join(web_dir, name))
         css_name = slug(font.familyName) + ".css" if len(variable_instances) == 1 and not per_file else slug(base) + ".css"
         with open(os.path.join(web_dir, css_name), "w", encoding="utf-8") as fh:
-            fh.write(build_css(font.familyName, name, axes, read_named_instances(os.path.join(web_dir, name))))
+            fh.write(build_css(font.familyName, name, axes, read_named_instances(os.path.join(web_dir, name)), is_italic(os.path.join(web_dir, name))))
         log("   %s/%s" % (FOLDER_WEB, css_name))
         if not tester:
             continue

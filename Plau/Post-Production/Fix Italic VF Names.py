@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Description: Fixes the name of the wght-400 instance of an italic-only variable font that Glyphs 4.2 exports as "Regular" (fvar instance, its PostScript name and the STAT elided fallback). Runs on a folder of exports, from the command line, or as a step of Export Release Package.
+# Description: Fixes the instances of an italic-only variable font that Glyphs 4.2 exports without "Italic", such as "Regular" for the wght 400 (fvar instance, its PostScript name and the STAT elided fallback). Runs on a folder of exports, from the command line, or as a step of Export Release Package.
 
 __doc__ = """
 Glyphs 4.2 names one instance of an italic-only variable font wrongly. An italic file with only a wght axis (no ital axis)
@@ -12,12 +12,17 @@ The fix only touches variable fonts that are italic only:
   - it has an fvar table;
   - the italic bit of OS/2 fsSelection (bit 0) or the italic bit of head macStyle (bit 1) is set;
   - it has no ital or slnt axis.
-Anything else is left alone. Then:
+Anything else is left alone.
+
+With more than one axis (wght + opsz) Glyphs can leave the word Italic out of every instance ("Light", "Black Small"), so the
+italic VF and the roman VF share their PostScript names. Then:
   - exactly one fvar instance named "Regular": its name becomes "Italic" and, if it has a PostScript name,
     <PostScript prefix>-Italic (the prefix is nameID 25, or the part of nameID 6 before the "-");
+  - every other instance without Italic (or Oblique, Slanted) in its name gets it at the end: "Light" becomes "Light Italic" and
+    Family-Light becomes Family-LightItalic;
   - the STAT elided fallback that is "Regular" becomes nameID 2 if that is "Italic", otherwise a new "Italic" name;
-  - no "Regular" instance (Glyphs already right): nothing is changed, with a warning;
-  - more than one: it stops with an error and saves nothing.
+  - every instance already has its Italic (Glyphs already right): nothing is changed, with a warning;
+  - more than one "Regular": it stops with an error and saves nothing.
 Existing name records are never edited, because other IDs can point to them: new names are added (or reused) with addName.
 
 Command line (.ttf, .otf, .woff and .woff2; files, or folders searched recursively):
@@ -40,6 +45,7 @@ COPY_SUFFIX = "-fixed"
 NO_POSTSCRIPT_NAME = 0xFFFF
 WINDOWS_ONLY = ((3, 1, 0x409),)   # addName adds a Mac (platform 1) record too, unless told otherwise; Fontspector fails Mac names
 STAT_ELIDABLE = 0x0002
+ITALIC_WORDS = ("italic", "oblique", "slanted")
 
 
 class ItalicVFError(Exception):
@@ -124,21 +130,46 @@ def fix_stat_italic_words(font):
     return changed
 
 
+def has_italic(text):
+    return any(word in (text or "").lower() for word in ITALIC_WORDS)
+
+
+def fix_upright_names(font):
+    """Adds Italic to the name and the PostScript name of every instance that has no italic word, except "Regular" (fix_font handles it).
+    Returns how many instances changed."""
+    name, changed = font["name"], 0
+    for instance in font["fvar"].instances:
+        style = _name(font, instance.subfamilyNameID)
+        ps = _name(font, getattr(instance, "postscriptNameID", NO_POSTSCRIPT_NAME))
+        if not style or style == "Regular" or has_italic(style):
+            continue
+        instance.subfamilyNameID = name.addName("%s Italic" % style, minNameID=256, platforms=WINDOWS_ONLY)
+        if ps and not has_italic(ps.split("-", 1)[-1]):
+            instance.postscriptNameID = name.addName("%s%s" % (ps, "Italic" if "-" in ps else "-Italic"), minNameID=256, platforms=WINDOWS_ONLY)
+        changed += 1
+    return changed
+
+
 def fix_font(font):
     """Fixes an open TTFont in place. Returns (status, message), where status is
-    "fixed", "skipped" (not an italic-only VF) or "nothing" (no "Regular" instance, nothing to fix).
+    "fixed", "skipped" (not an italic-only VF) or "nothing" (every instance has its Italic, nothing to fix).
     Raises ItalicVFError when more than one instance is named "Regular"."""
     ok, why = is_italic_only_vf(font)
     if not ok:
         return "skipped", why
     name = font["name"]
     regular = [i for i in font["fvar"].instances if _name(font, i.subfamilyNameID) == "Regular"]
+    if len(regular) > 1:
+        raise ItalicVFError('%d instances are named "Regular", expected one' % len(regular))
+    added = fix_upright_names(font)
     if not regular:
+        if added:
+            fix_stat_ital(font)
+            fix_stat_italic_words(font)
+            return "fixed", "%d instances without Italic in their names got it" % added
         if fix_stat_ital(font) | fix_stat_italic_words(font):
             return "fixed", 'no instance is named "Regular", only the STAT was fixed (ital axis 0 Regular -> 1 Italic, no "Italic" in the other axes values)'
         return "nothing", 'no instance is named "Regular" (Glyphs already named it right), nothing changed'
-    if len(regular) > 1:
-        raise ItalicVFError('%d instances are named "Regular", expected one' % len(regular))
     instance = regular[0]
     prefix = name.getDebugName(25) or (name.getDebugName(6) or "").split("-")[0]
     instance.subfamilyNameID = name.addName("Italic", minNameID=256, platforms=WINDOWS_ONLY)
@@ -152,7 +183,7 @@ def fix_font(font):
             stat.ElidedFallbackNameID = 2 if name.getDebugName(2) == "Italic" else name.addName("Italic", minNameID=256, platforms=WINDOWS_ONLY)
     fix_stat_ital(font)
     fix_stat_italic_words(font)
-    return "fixed", 'the "Regular" instance is now "Italic"'
+    return "fixed", 'the "Regular" instance is now "Italic", %d others got Italic at the end' % added
 
 
 def copy_path(path):
