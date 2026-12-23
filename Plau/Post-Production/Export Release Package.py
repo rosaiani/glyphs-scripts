@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import textwrap
 import time
+import traceback
 
 import vanilla
 from fontTools.ttLib import TTFont, newTable
@@ -70,6 +71,25 @@ def no_reveal_in_finder():
     finally:
         for key, value in saved.items():
             Glyphs.defaults[key] = value
+
+
+@contextlib.contextmanager
+def quiet_interface(log=print):
+    """Stops the interface updates of every open font while the export runs. The static export works in the background, and an Edit tab
+    that recompiles its features at the same time can crash Glyphs 4.2 (two threads compiling the preview font of the tab)."""
+    fonts = [d.font for d in Glyphs.documents or [] if d.font is not None]
+    tabs = sum(len(f.tabs or []) for f in fonts)
+    if tabs:
+        log("‼️ %d Edit tab%s open: if Glyphs quits during the export, close the tabs and export again" % (tabs, " is" if tabs == 1 else "s are"))
+    paused = []
+    try:
+        for font in fonts:
+            font.disableUpdateInterface()
+            paused.append(font)
+        yield
+    finally:
+        for font in paused:
+            font.enableUpdateInterface()
 
 
 def finder_windows():
@@ -343,6 +363,8 @@ def export_static(font, fmt, destination, settings, log=print):
         NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.5))
         now = fresh(started)
         if now != seen:
+            for name in sorted(set(now) - set(seen)):
+                log("   wrote %s" % name)
             seen, last_change = now, time.time()
         elif len(seen) >= len(instances) and time.time() - last_change >= 1.5:
             return problems_early + fix_particle_fonts()
@@ -1147,14 +1169,90 @@ def run_export(font, output_dir, label, groups, log=print, client="", ask=True, 
         if not askYesNo("The folder %s is not empty. Export into it anyway?" % label, informativeText="Files with the same name are replaced."):
             log("Cancelled: %s is not empty." % label)
             return None
-    log("Exporting %s → %s" % (font.familyName, release_dir))
-    started = time.time()
-    with no_reveal_in_finder():
-        problems = export_release(font, release_dir, groups, label, log, client, per_file)
-    log("Done in %.0f s. %s" % (time.time() - started, ", ".join("%s: %s" % kv for kv in summary(font, release_dir).items())))
-    for problem in problems:
-        log("‼️ " + problem)
+    os.makedirs(output_dir, exist_ok=True)
+    with ExportLog(os.path.join(output_dir, "%s export log.txt" % label), log) as log:
+        log("Exporting %s → %s" % (font.familyName, release_dir))
+        log.write("   source: %s, folders: %s" % (os.path.basename(str(getattr(font, "filepath", None) or "unsaved font")), ", ".join(groups)))
+        started = time.time()
+        with no_reveal_in_finder(), quiet_interface(log):
+            problems = export_release(font, release_dir, groups, label, log, client, per_file)
+        log("Done in %.0f s. %s" % (time.time() - started, ", ".join("%s: %s" % kv for kv in summary(font, release_dir).items())))
+        for problem in problems:
+            log("‼️ " + problem)
     return problems
+
+
+# ===== Export log =====
+
+class ExportLog:
+    """Prints to the Macro Panel and writes every line at once to "<release> export log.txt", next to the release folder (not inside it,
+    the folder goes to the client): the file is still there if Glyphs quits half way. While it is open it also copies the text of the
+    windows that Glyphs opens during the export, such as warnings that close before anyone can read them."""
+
+    MAX_WINDOWS = 60   # a progress window that keeps changing must not fill the file
+
+    def __init__(self, path, log=print):
+        self.path, self.print = path, log
+        self.seen, self.known, self.timer = set(), set(), None
+
+    def __call__(self, text):
+        self.print(text)
+        self.write(text)
+
+    def write(self, text):
+        try:
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write("%s  %s\n" % (time.strftime("%H:%M:%S"), text))
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception:
+            pass   # the log must never stop an export
+
+    def __enter__(self):
+        self.write("===== %s, Glyphs %s (%s) =====" % (time.strftime("%Y-%m-%d"), Glyphs.versionString, Glyphs.buildNumber))
+        try:
+            from Foundation import NSRunLoop, NSTimer
+            self.known = {w.windowNumber() for w in self.windows()}
+            self.timer = NSTimer.timerWithTimeInterval_repeats_block_(0.1, True, lambda timer: self.read_windows())
+            for mode in ("kCFRunLoopCommonModes", "NSModalPanelRunLoopMode"):   # also while a warning waits for an answer
+                NSRunLoop.currentRunLoop().addTimer_forMode_(self.timer, mode)
+        except Exception as e:
+            self.write("(the text of the windows cannot be copied: %s: %s)" % (type(e).__name__, e))
+        return self
+
+    def __exit__(self, kind, error, trace):
+        self.read_windows()
+        if self.timer is not None:
+            self.timer.invalidate()
+        if error is not None:
+            self.write("STOPPED BY AN ERROR\n" + "".join(traceback.format_exception(kind, error, trace)))
+        return False
+
+    def windows(self):
+        from AppKit import NSApplication
+        return [w for w in NSApplication.sharedApplication().windows() if w.isVisible()]
+
+    def texts(self, view):
+        found = []
+        for name in ("stringValue", "string"):   # labels and fields, then text views
+            if view.respondsToSelector_(name):
+                found.append(str(getattr(view, name)() or "").strip())
+                break
+        for child in view.subviews():
+            found += self.texts(child)
+        return [t for t in found if t]
+
+    def read_windows(self):
+        try:
+            for window in self.windows():
+                if window.windowNumber() in self.known or window.contentView() is None or len(self.seen) >= self.MAX_WINDOWS:
+                    continue
+                text = " | ".join([str(window.title() or "")] + self.texts(window.contentView())).strip(" |")[:2000]
+                if text and text not in self.seen:
+                    self.seen.add(text)
+                    self.write("WINDOW: " + text)
+        except Exception:
+            pass
 
 
 # ===== Window =====
