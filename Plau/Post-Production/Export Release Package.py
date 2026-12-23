@@ -206,8 +206,11 @@ def apply_particle_specs(font, instances):
     """Glyphs expands a particle set into plain instances without style linking and with weight class 400 for all of them.
     This sets, on those expanded instances (they are not part of the document): a clean name, Bold/Italic linking and the
     weight and width classes from the particle values. Instances that the user made by hand are left alone."""
+    specs = particle_combinations(font)
+    if not specs:
+        return   # no particle sets: every instance was made by hand and keeps its own file, PostScript and style names
     by_values = {}
-    for spec in particle_combinations(font):
+    for spec in specs:
         by_values[tuple(round(spec["values"][a.axisId], 3) for a in font.axes)] = spec
     own = [i for i in font.instances if i.type == INSTANCETYPESINGLE]
     for instance in instances:
@@ -315,6 +318,8 @@ def export_static(font, fmt, destination, settings, log=print):
 
     def fix_particle_fonts():
         problems = []
+        if not particle_combinations(font):
+            return problems   # only instances made by hand: Glyphs already wrote the names of the file
         for instance in instances:
             if any(instance == i for i in own_instances):
                 continue
@@ -369,6 +374,15 @@ def generate_all(instances, fmt, destination, settings, containers=None):
     destination_real = os.path.realpath(destination).rstrip("/")
     close_finder_windows([p for p in set(finder_windows()) - before if p in (destination.rstrip("/"), destination_real)])
     return errors
+
+
+def variable_fonts_in(folder):
+    """Paths of the variable TTFs that Glyphs wrote, subfolders included: an "Export Folder" custom parameter in the variable
+    font setting (such as "ttf-vf") makes Glyphs save the font in a subfolder of the export folder."""
+    found = []
+    for base, _, names in os.walk(folder):
+        found += [os.path.join(base, n) for n in names if n.lower().endswith(".ttf") and not n.startswith(".")]
+    return sorted(found, key=os.path.basename)
 
 
 def fix_variable_font(path):
@@ -992,8 +1006,11 @@ def export_release(font, release_dir, groups=GROUPS, label=None, log=print, clie
             temp = tempfile.mkdtemp(prefix="plau-release-")
             try:
                 problems += generate_all(variable, TTF, temp, VARIABLE_SETTINGS)
-                for name in sorted(n for n in os.listdir(temp) if n.lower().endswith(".ttf")):
-                    path = os.path.join(temp, name)
+                exported = variable_fonts_in(temp)
+                if len(exported) < len(variable):
+                    problems.append("Variable font: Glyphs wrote %d of %d files, try File > Export > Variable Fonts to see its error message" % (len(exported), len(variable)))
+                for path in exported:
+                    name = os.path.basename(path)
                     try:
                         fix_variable_font(path)
                     except Exception as e:
